@@ -7,7 +7,7 @@ import { CuisenaireRodValues, type CuisenaireRodValue } from '../rod.types'
 import { factorParts, factorShapes } from './factor-groupings'
 import { partFootprint } from './part-footprint'
 import { isRodSign } from './rod-arithmetic'
-import type { FactorShape, Rectangle, RodTrain, TrainPart } from './rod.scene.types'
+import type { FactorShape, Rectangle, RectangleFill, RodTrain, TrainPart } from './rod.scene.types'
 
 /**
  * Pure area operations on rectangles. They never look at a board: callers pass
@@ -60,6 +60,12 @@ export function rectangleShapes(area: number, prefer?: (shape: FactorShape) => b
     .map(item => item.shape)
 }
 
+/** The fill that keeps the selection's rod orientation: all vertical stays vertical. */
+export function selectionFill(selected: Snapshot): RectangleFill {
+  const parts = selected.flatMap(train => train.parts)
+  return parts.length && parts.every(part => part.orientation === 'vertical') ? 'columns' : 'rows'
+}
+
 const sameShape = (a: FactorShape, b: FactorShape) => a.rows === b.rows && a.columns === b.columns
 
 /** The box around every cell the trains cover. */
@@ -78,6 +84,7 @@ export function cellBounds(trains: Snapshot): Rectangle {
 /**
  * One train filling `shape`, made of catalog rods: each row is a train of the
  * largest rods that fit, so 3 columns × 8 rows is eight horizontal 3-rods.
+ * With `fill: 'columns'` each column is filled instead: three vertical 8-rods.
  * Placed right-aligned at the top of the selection's bounds when that fits,
  * otherwise at the nearest position `accept` allows inside `area`.
  */
@@ -86,6 +93,7 @@ export function planRectangle(
   shape: FactorShape,
   area: Rectangle,
   accept: (train: RodTrain) => boolean,
+  fill: RectangleFill = 'rows',
 ): RectangleResult<RodTrain> {
   const measured = selectionArea(selected)
   if (!measured.allowed) return measured
@@ -96,7 +104,7 @@ export function planRectangle(
 
   const bounds = cellBounds(selected)
   const origin: Point = { x: bounds.x + bounds.width - shape.columns, y: bounds.y }
-  const parts = factorParts(shape)
+  const parts = factorParts(shape, fill)
   const at = (offset: Point): RodTrain => ({
     id: '',
     anchor: { x: origin.x + offset.x, y: origin.y + offset.y },

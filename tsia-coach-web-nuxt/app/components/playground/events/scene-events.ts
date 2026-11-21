@@ -80,7 +80,7 @@ function rodActionData(action: SceneAction): PlaygroundEventData {
       ...(action.materialRole ? { materialRole: action.materialRole } : {}),
     }
     case 'move': return { delta: { ...action.delta } }
-    case 'make-rectangle': return { shape: { width: action.shape.columns, depth: action.shape.rows } }
+    case 'make-rectangle': return { shape: { width: action.shape.columns, depth: action.shape.rows }, variant: action.fill ?? 'rows' }
     case 'regroup-factors': return action.shape ? { shape: { width: action.shape.columns, depth: action.shape.rows } } : {}
     case 'regroup-addends': return action.pair ? { values: [...action.pair] } : {}
     case 'regroup-area': return { variant: action.grouping }

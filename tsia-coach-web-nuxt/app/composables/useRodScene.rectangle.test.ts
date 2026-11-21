@@ -6,11 +6,13 @@ import {
   planRectangle,
   rectangleShapes,
   selectionArea,
+  selectionFill,
   trainCells,
   transposeRectangle,
 } from '~/components/rod/scene/rectangle-operations'
 import { areaGroupReadings, tiledRectangle } from '~/components/tabla/area-grouping'
 import { copyScene } from '~/components/rod/scene/scene-snapshot'
+import { rectangleFillLabel, useRectangleMenuChoice } from './useRectangleMenuChoice'
 
 const upright = (id: string, x: number, value: RodTrain['parts'][0]['value'] = 3): RodTrain => ({
   id, anchor: { x, y: 0 }, parts: [{ value, orientation: 'vertical', offset: { x: 0, y: 0 } }],
@@ -54,6 +56,32 @@ describe('rectangle operations (pure)', () => {
     expect(rectangle.anchor).toEqual({ x: 10, y: 0 })
     expect(new Set(trainCells(rectangle)).size).toBe(24)
     expect(tiledRectangle(rectangle)).toEqual({ offset: { x: 0, y: 0 }, width: 3, depth: 8 })
+  })
+
+  it('fills a 3 × 8 rectangle by columns as three vertical 8-rods on the same footprint', () => {
+    const area = { x: 0, y: 0, width: 24, depth: 10 }
+    const planned = planRectangle(eightThrees(), { rows: 8, columns: 3 }, area, () => true, 'columns')
+    if (!planned.allowed) throw new Error(planned.reason)
+    expect(planned.value.parts.map(part => [part.value, part.orientation, part.offset])).toEqual([
+      [8, 'vertical', { x: 0, y: 0 }],
+      [8, 'vertical', { x: 1, y: 0 }],
+      [8, 'vertical', { x: 2, y: 0 }],
+    ])
+    expect(planned.value.anchor).toEqual({ x: 10, y: 0 })
+    expect(tiledRectangle(planned.value)).toEqual({ offset: { x: 0, y: 0 }, width: 3, depth: 8 })
+    // Columns longer than ten are trains of catalog rods.
+    const tall = planRectangle(eightThrees(), { rows: 12, columns: 2 }, { ...area, depth: 12 }, () => true, 'columns')
+    if (!tall.allowed) throw new Error(tall.reason)
+    expect(tall.value.parts.map(part => [part.value, part.offset])).toEqual([
+      [10, { x: 0, y: 0 }], [2, { x: 0, y: 10 }], [10, { x: 1, y: 0 }], [2, { x: 1, y: 10 }],
+    ])
+  })
+
+  it('matches the fill to the selection: all vertical rods fill columns, anything else rows', () => {
+    expect(selectionFill(eightThrees())).toBe('columns')
+    const lying = eightThrees().map(train => ({ ...train, parts: train.parts.map(part => ({ ...part, orientation: 'horizontal' as const })) }))
+    expect(selectionFill(lying)).toBe('rows')
+    expect(selectionFill([...eightThrees().slice(0, 4), ...lying.slice(4)])).toBe('rows')
   })
 
   it('rejects invalid shapes, duplicates, towers, negative rods and mixed roles', () => {
@@ -113,6 +141,46 @@ describe('rectangles in the scene', () => {
     expect(result.allowed).toBe(true)
     expect(scene.trains.value).toHaveLength(1)
     expect([...scene.selection.value]).toEqual(result.allowed ? result.createdIds : [])
+  })
+
+  it('offers every shape in both fills, matching orientation first, and applies the chosen fill', () => {
+    const scene = areaScene()
+    const lying = Array.from({ length: 8 }, (_, row): RodTrain => ({
+      id: `l${row}`, anchor: { x: 10, y: row }, parts: [{ value: 3, orientation: 'horizontal', offset: { x: 0, y: 0 } }],
+    }))
+    scene.replace(lying)
+    const ids = lying.map(train => train.id)
+    const choices = scene.getRectangleChoices(ids, shape => shape.rows === 8)
+    expect(choices).toHaveLength(16)
+    expect(choices.slice(0, 2)).toMatchObject([
+      { shape: { rows: 8, columns: 3 }, fill: 'rows', matchesSelection: true, suggested: true },
+      { shape: { rows: 8, columns: 3 }, fill: 'columns', matchesSelection: false, suggested: true },
+    ])
+    expect(choices.slice(0, 2).map(rectangleFillLabel)).toEqual([
+      'Rows of 3 (horizontal) — matches selection',
+      'Columns of 8 (vertical)',
+    ])
+    const made = scene.apply(ids, { type: 'make-rectangle', shape: { rows: 8, columns: 3 }, fill: 'columns' })
+    if (!made.allowed) throw new Error(made.reason)
+    const rectangle = scene.trains.value[0]!
+    expect(rectangle.parts.map(part => [part.value, part.orientation])).toEqual([[8, 'vertical'], [8, 'vertical'], [8, 'vertical']])
+    expect(scene.getAreaGroupingChoices(made.createdIds[0]!).find(choice => choice.active)?.reading.label).toBe('3 groups of 8')
+  })
+
+  it('nests the fills under each shape in the Create rectangle menu', () => {
+    const scene = areaScene()
+    scene.replace(eightThrees())
+    scene.select(scene.trains.value.map(train => train.id))
+    const menu = useRectangleMenuChoice(scene, () => shape => shape.rows === 8).value
+    if (menu.kind !== 'submenu') throw new Error('expected a submenu')
+    expect(menu.children).toHaveLength(8)
+    const [first] = menu.children
+    expect(first).toMatchObject({ kind: 'submenu', label: '3 columns × 8 rows — 24 cells (suggested)' })
+    if (first?.kind !== 'submenu') throw new Error('expected a shape submenu')
+    expect(first.children).toEqual([
+      { kind: 'action', label: 'Columns of 8 (vertical) — matches selection', action: { type: 'make-rectangle', shape: { rows: 8, columns: 3 }, fill: 'columns' } },
+      { kind: 'action', label: 'Rows of 3 (horizontal)', action: { type: 'make-rectangle', shape: { rows: 8, columns: 3 }, fill: 'rows' } },
+    ])
   })
 
   it('groups a 3 × 8 rectangle into three vertical 8-rods covering the same cells', () => {

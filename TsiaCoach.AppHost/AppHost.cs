@@ -12,10 +12,6 @@ var aiEnabled = Setting("ai-enabled", "true", "Set to false to run the API witho
 var agentProvider = Setting("agent-provider", "Foundry", "Chat provider: Foundry or OpenRouter.");
 var openRouterKey = builder.AddParameter("openrouter-api-key", secret: true)
     .WithDescription("OpenRouter API key for OpenRouter chat and Jev decisions.");
-var openRouterModels = Setting("openrouter-models", "", "Comma-separated OpenRouter chat model IDs. The first one coaches.");
-var foundryEndpoint = Setting("foundry-endpoint", "", "Azure OpenAI endpoint for Foundry mode.");
-var foundryResource = Setting("foundry-resource", "", "Foundry resource name for Anthropic models in Foundry mode.");
-var azureTenantId = Setting("azure-tenant-id", "", "Optional Azure tenant for Azure CLI sign-in in Foundry mode.");
 var playgroundEventsEnabled = Setting("playground-events-enabled", "false",
     "Set to true to record playground actions (after learner consent) in the action log.");
 
@@ -24,11 +20,14 @@ var api =
         .WithEnvironment("AI__Enabled", aiEnabled)
         .WithEnvironment("AgentProvider", agentProvider)
         .WithEnvironment("OpenRouter__ApiKey", openRouterKey)
-        .WithEnvironment("OpenRouter__Models", openRouterModels)
-        .WithEnvironment("endpoint", foundryEndpoint)
-        .WithEnvironment("foundryResource", foundryResource)
-        .WithEnvironment("tenantId", azureTenantId)
         .WithHttpHealthCheck("/health");
+
+// Aspire 17 rejects a parameter whose value is empty, so settings without a default are
+// wired only when set (always in publish mode, where deploys must supply them).
+OptionalSetting("openrouter-models", "OpenRouter__Models", "Comma-separated OpenRouter chat model IDs. The first one coaches.");
+OptionalSetting("foundry-endpoint", "endpoint", "Azure OpenAI endpoint for Foundry mode.");
+OptionalSetting("foundry-resource", "foundryResource", "Foundry resource name for Anthropic models in Foundry mode.");
+OptionalSetting("azure-tenant-id", "tenantId", "Optional Azure tenant for Azure CLI sign-in in Foundry mode.");
 
 if (builder.ExecutionContext.IsPublishMode || !string.IsNullOrWhiteSpace(builder.Configuration["Parameters:turso-url"]))
 {
@@ -65,6 +64,12 @@ builder.Build().Run();
 // A plain setting: Parameters:<name> from configuration wins, otherwise the default applies.
 IResourceBuilder<ParameterResource> Setting(string name, string defaultValue, string description) =>
     builder.AddParameter(name, new ConstantParameterDefault(defaultValue)).WithDescription(description);
+
+void OptionalSetting(string name, string apiVariable, string description)
+{
+    if (builder.ExecutionContext.IsPublishMode || !string.IsNullOrWhiteSpace(builder.Configuration[$"Parameters:{name}"]))
+        api.WithEnvironment(apiVariable, builder.AddParameter(name).WithDescription(description));
+}
 
 sealed class ConstantParameterDefault(string value) : ParameterDefault
 {

@@ -44,6 +44,22 @@ public sealed class AppHostConfigurationTests
     }
 
     [Test]
+    public async Task Api_OmitsUnsetOptionalSettings()
+    {
+        var env = await ApiEnvironment(
+            "--Parameters:openrouter-api-key=test-key",
+            "--Parameters:openrouter-models=",
+            "--Parameters:foundry-endpoint=",
+            "--Parameters:foundry-resource=",
+            "--Parameters:azure-tenant-id=");
+
+        await Assert.That(env.ContainsKey("OpenRouter__Models")).IsFalse();
+        await Assert.That(env.ContainsKey("endpoint")).IsFalse();
+        await Assert.That(env.ContainsKey("foundryResource")).IsFalse();
+        await Assert.That(env.ContainsKey("tenantId")).IsFalse();
+    }
+
+    [Test]
     public async Task Web_GetsPlaygroundEventsFlag_FromAppHostParameter()
     {
         var builder = await DistributedApplicationTestingBuilder.CreateAsync<Projects.TsiaCoach_AppHost>(

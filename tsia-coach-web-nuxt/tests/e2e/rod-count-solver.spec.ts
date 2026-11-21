@@ -97,6 +97,23 @@ async function chooseInSubmenu(page: Page, menu: Locator, parent: string, child:
   await expect(page.getByRole('menu')).toHaveCount(0)
 }
 
+/** Create rectangle… → shape → fill, such as "Rows of 3 (horizontal)". */
+async function chooseRectangle(page: Page, menu: Locator, shape: RegExp, fill: RegExp, mode: Mode) {
+  const open = async (trigger: Locator) => {
+    await expect(trigger).toBeEnabled()
+    if (mode === 'keyboard') {
+      await trigger.focus()
+      await trigger.press('ArrowRight')
+    } else {
+      await trigger.hover()
+    }
+  }
+  await open(menu.getByRole('menuitem', { name: 'Create rectangle…', exact: true }))
+  await open(page.getByRole('menuitem', { name: shape }))
+  await choose(page, page.getByRole('menuitem', { name: fill }), mode)
+  await expect(page.getByRole('menu')).toHaveCount(0)
+}
+
 /**
  * The full workspace flow for one exchange: select, open the conversion,
  * Create rectangle → 3 columns × 8 rows, Group rectangle → 3 groups of 8,
@@ -129,7 +146,7 @@ async function convertOnce(page: Page, panel: Locator, p: Playground, mode: Mode
 
   menu = await openMenu(page, p, selected(panel).first(), mode)
   await expect(menu.getByRole('menuitem', { name: 'Make a train', exact: true })).toHaveCount(0)
-  await chooseInSubmenu(page, menu, 'Create rectangle…', /^3 columns × 8 rows — 24 cells \(suggested\)/, mode)
+  await chooseRectangle(page, menu, /^3 columns × 8 rows — 24 cells \(suggested\)/, /^Rows of/, mode)
   await expect(selected(panel)).toHaveCount(1)
   const rectangle = selected(panel).first()
   await expect(rectangle.locator('.train-part')).toHaveCount(8)
@@ -200,7 +217,7 @@ test.describe('rod-count systems solver', () => {
     await expect(workspace(panel)).toBeVisible()
     menu = await openMenu(page, p, selected(panel).first(), 'mouse')
     await expect(menu.getByRole('menuitem', { name: 'Make a train', exact: true })).toHaveCount(0)
-    await chooseInSubmenu(page, menu, 'Create rectangle…', /^3 columns × 8 rows — 24 cells \(suggested\)/, 'mouse')
+    await chooseRectangle(page, menu, /^3 columns × 8 rows — 24 cells \(suggested\)/, /^Rows of/, 'mouse')
     await expect(selected(panel)).toHaveCount(1)
     await expect.poll(() => p.geometry(selected(panel).first())).toMatchObject({ width: 3, depth: 8 })
     await expect(lowerLabel(panel)).toHaveText('Confirmed candidate: x = 21, y = 1')
@@ -218,7 +235,7 @@ test.describe('rod-count systems solver', () => {
     menu = await openMenu(page, p, selected(panel).first(), 'mouse')
     await choose(page, menu.getByRole('menuitem', { name: /^Convert selected area/ }), 'mouse')
     menu = await openMenu(page, p, selected(panel).first(), 'mouse')
-    await chooseInSubmenu(page, menu, 'Create rectangle…', /^3 columns × 8 rows — 24 cells \(suggested\)/, 'mouse')
+    await chooseRectangle(page, menu, /^3 columns × 8 rows — 24 cells \(suggested\)/, /^Rows of/, 'mouse')
     menu = await openMenu(page, p, selected(panel).first(), 'mouse')
     await chooseInSubmenu(page, menu, 'Group rectangle', /^3 groups of 8 — vertical columns · target y grouping/, 'mouse', 'menuitemcheckbox')
     await expect(workspace(panel)).toHaveAttribute('data-ready', 'true')
@@ -313,7 +330,7 @@ test.describe('rod-count systems solver', () => {
     // The old menu keeps Make a train and gains the area tools.
     let menu = await openMenu(page, p, selected(panel).first(), 'mouse')
     await expect(menu.getByRole('menuitem', { name: /^Make a train/ })).toBeVisible()
-    await chooseInSubmenu(page, menu, 'Create rectangle…', /^3 columns × 8 rows — 24 cells \(suggested\)/, 'mouse')
+    await chooseRectangle(page, menu, /^3 columns × 8 rows — 24 cells \(suggested\)/, /^Rows of/, 'mouse')
     await expect(workspace(panel)).toHaveCount(0)
     // Lay the eight 3-rods out separately, as by hand: Equation 1 is unfinished.
     menu = await openMenu(page, p, selected(panel).first(), 'mouse')
@@ -361,7 +378,7 @@ test.describe('rod-count systems solver', () => {
 
     // Reshape: an 8 × 3 rectangle of three lying 8-rods reads as 3 groups of 8 in rows, not columns.
     let menu = await openMenu(page, p, selected(panel).first(), 'mouse')
-    await chooseInSubmenu(page, menu, 'Create rectangle…', /^8 columns × 3 rows — 24 cells/, 'mouse')
+    await chooseRectangle(page, menu, /^8 columns × 3 rows — 24 cells/, /^Rows of/, 'mouse')
     const rectangleId = await selected(panel).first().getAttribute('data-piece-id')
     const rectangle = panel.locator(`[data-piece-id="${rectangleId}"]`)
     await expect.poll(() => p.geometry(rectangle)).toMatchObject({ width: 8, depth: 3 })
@@ -523,7 +540,7 @@ test.describe('rod-count systems solver', () => {
     await panel.getByRole('button', { name: 'Select 8 x rods to exchange', exact: true }).click()
     await panel.getByRole('button', { name: 'Convert selected area…', exact: true }).click()
     const menu = await openMenu(page, p, selected(panel).first(), 'mouse')
-    await chooseInSubmenu(page, menu, 'Create rectangle…', /^3 columns × 8 rows/, 'mouse')
+    await chooseRectangle(page, menu, /^3 columns × 8 rows/, /^Rows of/, 'mouse')
     for (const zoom of ['0.5', '1', '2']) {
       await panel.getByLabel('Zoom', { exact: true }).selectOption(zoom)
       // A camera change never cancels the conversion.

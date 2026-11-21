@@ -1,5 +1,5 @@
 import { CuisenaireRodValues } from '../rod.types'
-import type { FactorShape, TrainPart } from './rod.scene.types'
+import type { FactorShape, RectangleFill, TrainPart } from './rod.scene.types'
 
 export function factorShapes(total: number, includeLinear = false): FactorShape[] {
   if (!Number.isSafeInteger(total) || total < (includeLinear ? 1 : 4)) return []
@@ -27,18 +27,26 @@ export function factorShapes(total: number, includeLinear = false): FactorShape[
   )
 }
 
-/** Wide rows are trains of catalog rods, never unsupported rod lengths. */
-export function factorParts(shape: FactorShape): TrainPart[] {
+/**
+ * Long rows (or columns) are trains of catalog rods, never unsupported rod
+ * lengths. `columns` fills each column with vertical rods instead of each row
+ * with horizontal ones.
+ */
+export function factorParts(shape: FactorShape, fill: RectangleFill = 'rows'): TrainPart[] {
   const parts: TrainPart[] = []
   const values = Object.values(CuisenaireRodValues).sort((a, b) => b - a)
-  for (let row = 0; row < shape.rows; row++) {
-    let remaining = shape.columns
-    let x = 0
+  const byColumns = fill === 'columns'
+  const lines = byColumns ? shape.columns : shape.rows
+  for (let line = 0; line < lines; line++) {
+    let remaining = byColumns ? shape.rows : shape.columns
+    let cursor = 0
     for (const value of values) {
       while (remaining >= value) {
-        parts.push({ value, orientation: 'horizontal', offset: { x, y: row } })
+        parts.push(byColumns
+          ? { value, orientation: 'vertical', offset: { x: line, y: cursor } }
+          : { value, orientation: 'horizontal', offset: { x: cursor, y: line } })
         remaining -= value
-        x += value
+        cursor += value
       }
     }
   }

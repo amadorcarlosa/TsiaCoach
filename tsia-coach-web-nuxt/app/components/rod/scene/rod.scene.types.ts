@@ -74,6 +74,13 @@ export type FactorShape = {
   columns: number
 }
 
+/**
+ * How a new rectangle is tiled: `rows` lays horizontal rods along each row
+ * (3 columns × 8 rows is eight 3-rods), `columns` stands vertical rods in each
+ * column (the same shape is three 8-rods).
+ */
+export type RectangleFill = 'rows' | 'columns'
+
 export type FactorChoice = {
   shape: FactorShape
   result: SceneResult
@@ -82,8 +89,11 @@ export type FactorChoice = {
 /** A rectangle the selected material can be rearranged into. */
 export type RectangleChoice = {
   shape: FactorShape
+  fill: RectangleFill
   /** Fits the board's target grouping, such as a column per y rod. */
   suggested: boolean
+  /** Uses the same rod orientation as the selection it is made from. */
+  matchesSelection: boolean
   result: SceneResult
 }
 
@@ -113,7 +123,8 @@ export type SceneAction =
     | { type: 'make-train' }
     // Combines every selected object into one filled rectangle of this shape.
     // The area is unchanged; the cells it covers may change.
-    | { type: 'make-rectangle'; shape: FactorShape }
+    // Absent `fill` tiles by rows.
+    | { type: 'make-rectangle'; shape: FactorShape; fill?: RectangleFill }
     | { type: 'regroup-ones' }
     | { type: 'regroup-addends'; pair?: AddendPair }
     | { type: 'regroup-factors'; shape?: FactorShape }

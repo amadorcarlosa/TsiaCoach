@@ -7,6 +7,7 @@ import type {
     FactorChoice,
     FactorShape,
     RectangleChoice,
+    RectangleFill,
     RodTrain,
     SceneAction,
     SceneApplyResult,
@@ -50,6 +51,7 @@ import {
     planRectangle,
     rectangleOnes,
     rectangleShapes,
+    selectionFill,
     transposeRectangle,
 } from '~/components/rod/scene/rectangle-operations'
 import { contains, partFootprint, trainBounds, trainFootprints } from '~/components/rod/scene/part-footprint'
@@ -446,7 +448,7 @@ export function useRodScene(policy: ScenePolicy) {
                 const bounds = home ?? { x: 0, y: 0, width: policy.columns, depth: policy.rows }
                 const fixed = current.filter(train => !selectedIds.has(train.id))
                 const planned = planRectangle(selected, action.shape, bounds, train =>
-                    (!home || trainFitsRegion(train, home)) && validateScene([...fixed, train], policy).allowed)
+                    (!home || trainFitsRegion(train, home)) && validateScene([...fixed, train], policy).allowed, action.fill)
                 if (!planned.allowed) return planned
                 return validate([...fixed, planned.value])
             }
@@ -917,19 +919,24 @@ export function useRodScene(policy: ScenePolicy) {
     }
 
     /**
-     * Rectangles the selection could become. `prefer` marks the shapes that
-     * serve the board's purpose; they are listed first and flagged suggested.
+     * Rectangles the selection could become, each shape in both fills with the
+     * one matching the selection's orientation first. `prefer` marks the shapes
+     * that serve the board's purpose; they are listed first and flagged suggested.
      */
     function getRectangleChoices(ids: readonly string[], prefer?: (shape: FactorShape) => boolean): RectangleChoice[] {
         const selected = trains.value.filter(train => ids.includes(train.id))
         if (!selected.length || selected.length !== new Set(ids).size) return []
         if (selected.some(train => train.parts.some(part => part.orientation === 'tower'))) return []
         const area = selected.reduce((sum, train) => sum + train.parts.reduce((total, part) => total + part.value, 0), 0)
-        return rectangleShapes(area, prefer).map(shape => ({
+        const matching = selectionFill(selected)
+        const fills: RectangleFill[] = matching === 'columns' ? ['columns', 'rows'] : ['rows', 'columns']
+        return rectangleShapes(area, prefer).flatMap(shape => fills.map(fill => ({
             shape,
+            fill,
             suggested: prefer?.(shape) === true,
-            result: check(ids, { type: 'make-rectangle', shape }),
-        }))
+            matchesSelection: fill === matching,
+            result: check(ids, { type: 'make-rectangle', shape, fill }),
+        })))
     }
 
     /**
