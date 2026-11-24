@@ -1,13 +1,35 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using Turso.Serverless.Client;
 
 namespace TsiaCoach.WebApi.PlaygroundEvents;
 
-public sealed class PlaygroundEventOptions
+public sealed partial class PlaygroundEventOptions
 {
     public const string Section = "PlaygroundEvents";
+    public const int MaxSourceLength = 64;
 
     public string Store { get; set; } = "InMemory";
+
+    /// <summary>
+    /// Which app and environment writes the log, as <c>{app}-{environment}</c> (for example
+    /// <c>tsiacoach-dev</c>). The Turso database is shared with other apps; each store writes this
+    /// on its sessions and reads, appends to and deletes only sessions that carry it.
+    /// Required with the Turso store. Server configuration only, never taken from a request.
+    /// </summary>
+    public string? Source { get; set; }
+
+    public bool UsesTurso => string.Equals(Store, "Turso", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What is wrong with <paramref name="source"/> as a row label, or null when it is usable.</summary>
+    public static string? SourceProblem(string? source) =>
+        source is { Length: > 0 and <= MaxSourceLength } && SourceFormat().IsMatch(source)
+            ? null
+            : $"PlaygroundEvents:Source must be set with the Turso store: lowercase letters and digits in hyphen-separated parts (for example \"tsiacoach-dev\"), at most {MaxSourceLength} characters.";
+
+    // \z, not $: $ would accept a trailing newline.
+    [GeneratedRegex(@"^[a-z0-9]+(-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SourceFormat();
 
     /// <summary>Sessions older than this are deleted with their events. Zero or less keeps everything.</summary>
     public int RetentionDays { get; set; } = 180;
@@ -18,6 +40,15 @@ public sealed class PlaygroundEventOptions
     public int SessionStartsPerMinute { get; set; } = 1_200;
 
     public TursoOptions Turso { get; set; } = new();
+}
+
+/// <summary>Fails startup when the Turso store has no usable <see cref="PlaygroundEventOptions.Source"/>.</summary>
+public sealed class PlaygroundEventOptionsValidator : IValidateOptions<PlaygroundEventOptions>
+{
+    public ValidateOptionsResult Validate(string? name, PlaygroundEventOptions options) =>
+        options.UsesTurso && PlaygroundEventOptions.SourceProblem(options.Source) is { } problem
+            ? ValidateOptionsResult.Fail(problem)
+            : ValidateOptionsResult.Success;
 }
 
 public sealed class TursoOptions

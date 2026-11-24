@@ -1,10 +1,15 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TsiaCoach.WebApi.PlaygroundEvents;
 
 /// <summary>A learner's run of one playground, optionally tied to state the API already owns.</summary>
 /// <param name="Consent">"granted" when the learner opted in; null when the deployment does not ask.</param>
+/// <param name="Source">
+/// Which app and environment wrote the session, from <see cref="PlaygroundEventOptions.Source"/>.
+/// Server-side only: it is never read from a request and never serialized into a response.
+/// </param>
 public sealed record PlaygroundSession(
     string Id,
     string Playground,
@@ -12,7 +17,8 @@ public sealed record PlaygroundSession(
     string? ScaffoldSessionId,
     string? LevelId,
     DateTimeOffset StartedAt,
-    string? Consent = null);
+    string? Consent = null,
+    [property: JsonIgnore] string? Source = null);
 
 /// <summary>One committed or refused learner action. <see cref="Data"/> is an allowlisted JSON object.</summary>
 public sealed record PlaygroundEventRecord(
@@ -48,7 +54,10 @@ public sealed record StartPlaygroundSession(
     string? LevelId = null,
     string? Consent = null);
 
-/// <summary>Append-only event storage: Turso in deployments, in memory for tests and quick local runs.</summary>
+/// <summary>
+/// Append-only event storage: Turso in deployments, in memory for tests and quick local runs.
+/// A store sees only the sessions written with its own source; another source's session is "not found".
+/// </summary>
 public interface IPlaygroundEventStore
 {
     Task<PlaygroundSession> StartAsync(StartPlaygroundSession request, CancellationToken cancellationToken = default);
@@ -61,7 +70,10 @@ public interface IPlaygroundEventStore
         IReadOnlyList<PlaygroundEventRecord> events,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Events ordered by sequence, then time, then ID; only those after <paramref name="sinceSeq"/> when given.</summary>
+    /// <summary>
+    /// Events ordered by sequence, then time, then ID; only those after <paramref name="sinceSeq"/> when given.
+    /// Not scoped by source: pass a session ID that a scoped lookup on this store returned.
+    /// </summary>
     Task<IReadOnlyList<PlaygroundEventRecord>> ReadAsync(
         string sessionId,
         long? sinceSeq = null,
@@ -74,7 +86,7 @@ public interface IPlaygroundEventStore
     /// <summary>Deletes a session and its events. False when there was no such session.</summary>
     Task<bool> DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default);
 
-    /// <summary>Retention: deletes every session started before <paramref name="cutoff"/>, with its events. Returns the session count.</summary>
+    /// <summary>Retention: deletes this store's sessions started before <paramref name="cutoff"/>, with their events. Returns the session count.</summary>
     Task<int> DeleteStartedBeforeAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default);
 
     /// <summary>Sessions started in [<paramref name="from"/>, <paramref name="to"/>), oldest first, for export.</summary>
@@ -102,16 +114,48 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
         return byTime != 0 ? byTime : string.CompareOrdinal(left.Id, right.Id);
     };
 
-    private readonly object sync = new();
+    private readonly object sync;
     // Insertion order doubles as age, so the oldest session is evicted first.
-    private readonly Dictionary<string, SessionState> sessions = new(StringComparer.Ordinal);
-    private readonly LinkedList<string> age = new();
+    private readonly Dictionary<string, SessionState> sessions;
+    private readonly LinkedList<string> age;
     private readonly TimeProvider timeProvider;
+    private readonly string? source;
 
-    public InMemoryPlaygroundEventStore(TimeProvider timeProvider)
+    public InMemoryPlaygroundEventStore(TimeProvider timeProvider, string? source = null)
     {
         this.timeProvider = timeProvider;
+        this.source = source;
+        sync = new();
+        sessions = new(StringComparer.Ordinal);
+        age = new();
     }
+
+    private InMemoryPlaygroundEventStore(InMemoryPlaygroundEventStore shared, string? source)
+    {
+        timeProvider = shared.timeProvider;
+        this.source = source;
+        sync = shared.sync;
+        sessions = shared.sessions;
+        age = shared.age;
+    }
+
+    /// <summary>A store over the same sessions that writes and sees another source, as a second app on one database would.</summary>
+    public InMemoryPlaygroundEventStore WithSource(string? source) => new(this, source);
+
+    // Call with the lock held. Another source's session is not found.
+    private bool TryGetOwn(string sessionId, out SessionState state)
+    {
+        if (sessions.TryGetValue(sessionId, out SessionState? found) && IsOwn(found.Session))
+        {
+            state = found;
+            return true;
+        }
+
+        state = null!;
+        return false;
+    }
+
+    private bool IsOwn(PlaygroundSession session) => string.Equals(session.Source, source, StringComparison.Ordinal);
 
     public Task<PlaygroundSession> StartAsync(StartPlaygroundSession request, CancellationToken cancellationToken = default)
     {
@@ -137,7 +181,8 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
                 request.ScaffoldSessionId,
                 request.LevelId,
                 timeProvider.GetUtcNow(),
-                request.Consent);
+                request.Consent,
+                source);
             sessions.Add(id, new SessionState(session));
             age.AddLast(id);
             return Task.FromResult(session);
@@ -148,7 +193,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
     {
         lock (sync)
         {
-            return Task.FromResult(sessions.TryGetValue(sessionId, out SessionState? state) ? state.Session : null);
+            return Task.FromResult(TryGetOwn(sessionId, out SessionState state) ? state.Session : null);
         }
     }
 
@@ -159,7 +204,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
     {
         lock (sync)
         {
-            if (!sessions.TryGetValue(sessionId, out SessionState? state))
+            if (!TryGetOwn(sessionId, out SessionState state))
             {
                 return Task.FromResult(new AppendPlaygroundEventsResult(AppendPlaygroundEventsResultKind.UnknownSession));
             }
@@ -223,7 +268,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
         {
             IReadOnlyList<PlaygroundSession> found = sessions.Values
                 .Select(state => state.Session)
-                .Where(session => string.Equals(session.AttemptId, attemptId, StringComparison.Ordinal))
+                .Where(session => IsOwn(session) && string.Equals(session.AttemptId, attemptId, StringComparison.Ordinal))
                 .OrderByDescending(session => session.StartedAt)
                 .Take(PlaygroundEventLimits.MaxSessionsPerAttempt)
                 .ToArray();
@@ -235,7 +280,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
     {
         lock (sync)
         {
-            bool removed = sessions.Remove(sessionId);
+            bool removed = TryGetOwn(sessionId, out _) && sessions.Remove(sessionId);
             if (removed) age.Remove(sessionId);
             return Task.FromResult(removed);
         }
@@ -246,7 +291,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
         lock (sync)
         {
             string[] expired = sessions.Values
-                .Where(state => state.Session.StartedAt < cutoff)
+                .Where(state => IsOwn(state.Session) && state.Session.StartedAt < cutoff)
                 .Select(state => state.Session.Id)
                 .ToArray();
             foreach (string id in expired)
@@ -269,7 +314,7 @@ public sealed class InMemoryPlaygroundEventStore : IPlaygroundEventStore
         {
             snapshot = sessions.Values
                 .Select(state => state.Session)
-                .Where(session => (from is null || session.StartedAt >= from) && (to is null || session.StartedAt < to))
+                .Where(session => IsOwn(session) && (from is null || session.StartedAt >= from) && (to is null || session.StartedAt < to))
                 .OrderBy(session => session.StartedAt)
                 .ThenBy(session => session.Id, StringComparer.Ordinal)
                 .ToArray();

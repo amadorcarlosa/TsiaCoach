@@ -33,8 +33,11 @@ builder.Services.AddSingleton<InMemoryProbeRouteStore>();
 builder.Services.AddSingleton<InMemoryScaffoldSessionStore>();
 builder.Services.AddSingleton<ScaffoldSessionService>();
 // Learner action log: Turso when PlaygroundEvents:Store is "Turso", in memory otherwise.
+// The Turso store needs PlaygroundEvents:Source; a missing or malformed one stops startup.
+builder.Services.AddSingleton<IValidateOptions<PlaygroundEventOptions>, PlaygroundEventOptionsValidator>();
 builder.Services.AddOptions<PlaygroundEventOptions>()
-    .Bind(builder.Configuration.GetSection(PlaygroundEventOptions.Section));
+    .Bind(builder.Configuration.GetSection(PlaygroundEventOptions.Section))
+    .ValidateOnStart();
 if (string.Equals(builder.Configuration["PlaygroundEvents:Store"], "Turso", StringComparison.OrdinalIgnoreCase))
 {
     // A POST can advance the Turso session or commit a transaction. Replaying it can reuse an expired baton.
@@ -46,7 +49,9 @@ if (string.Equals(builder.Configuration["PlaygroundEvents:Store"], "Turso", Stri
 }
 else
 {
-    builder.Services.AddSingleton<IPlaygroundEventStore, InMemoryPlaygroundEventStore>();
+    builder.Services.AddSingleton<IPlaygroundEventStore>(services => new InMemoryPlaygroundEventStore(
+        services.GetRequiredService<TimeProvider>(),
+        services.GetRequiredService<IOptions<PlaygroundEventOptions>>().Value.Source));
 }
 builder.Services.AddHostedService<PlaygroundEventRetentionService>();
 builder.Services.AddRateLimiter(options =>

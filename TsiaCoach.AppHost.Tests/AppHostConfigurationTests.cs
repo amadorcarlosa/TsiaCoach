@@ -28,6 +28,7 @@ public sealed class AppHostConfigurationTests
         await Assert.That(env["foundryResource"]).IsEqualTo("test-resource");
         await Assert.That(env["tenantId"]).IsEqualTo("test-tenant");
         await Assert.That(env["PlaygroundEvents__Store"]).IsEqualTo("Turso");
+        await Assert.That(env["PlaygroundEvents__Source"]).IsEqualTo("tsiacoach-dev");
         await Assert.That(env["PlaygroundEvents__Turso__Url"]).IsEqualTo("https://db.example.turso.io");
         await Assert.That(env["PlaygroundEvents__Turso__AuthToken"]).IsEqualTo("test-token");
     }
@@ -40,7 +41,20 @@ public sealed class AppHostConfigurationTests
             "--Parameters:turso-url=");
 
         await Assert.That(env["PlaygroundEvents__Store"]).IsEqualTo("InMemory");
+        await Assert.That(env["PlaygroundEvents__Source"]).IsEqualTo("tsiacoach-dev");
         await Assert.That(env.ContainsKey("PlaygroundEvents__Turso__AuthToken")).IsFalse();
+    }
+
+    [Test]
+    public async Task Api_LabelsPublishedEventsAsProduction()
+    {
+        var env = await ApiEnvironment(
+            DistributedApplicationOperation.Publish,
+            "--publisher", "manifest",
+            "--output-path", Path.Combine(Path.GetTempPath(), "tsiacoach-apphost-tests", Guid.NewGuid().ToString("N")));
+
+        await Assert.That(env["PlaygroundEvents__Store"]).IsEqualTo("Turso");
+        await Assert.That(env["PlaygroundEvents__Source"]).IsEqualTo("tsiacoach-prod");
     }
 
     [Test]
@@ -72,11 +86,14 @@ public sealed class AppHostConfigurationTests
         await Assert.That(env["NUXT_PUBLIC_PLAYGROUND_EVENTS_ENABLED"]).IsEqualTo("true");
     }
 
-    private static async Task<Dictionary<string, string>> ApiEnvironment(params string[] args)
+    private static Task<Dictionary<string, string>> ApiEnvironment(params string[] args) =>
+        ApiEnvironment(DistributedApplicationOperation.Run, args);
+
+    private static async Task<Dictionary<string, string>> ApiEnvironment(DistributedApplicationOperation operation, params string[] args)
     {
         var builder = await DistributedApplicationTestingBuilder.CreateAsync<Projects.TsiaCoach_AppHost>(args);
         await using var app = await builder.BuildAsync();
         var api = builder.Resources.OfType<ProjectResource>().Single(resource => resource.Name == "api");
-        return await api.GetEnvironmentVariableValuesAsync(DistributedApplicationOperation.Run);
+        return await api.GetEnvironmentVariableValuesAsync(operation);
     }
 }

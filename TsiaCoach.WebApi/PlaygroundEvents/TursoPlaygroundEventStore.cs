@@ -1,15 +1,28 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using Turso.Serverless.Client;
 
 namespace TsiaCoach.WebApi.PlaygroundEvents;
 
 /// <summary>
 /// Playground sessions and events stored in Turso. Times are stored as Unix milliseconds.
+/// The database is shared with other apps (MathTabla writes the same two tables), so every session
+/// carries <c>source</c>, the app and environment that wrote it, and this store reads, appends to
+/// and deletes only sessions with its own configured source. Events are reached through their session.
 /// </summary>
-public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections, TimeProvider timeProvider) : IPlaygroundEventStore
+public sealed class TursoPlaygroundEventStore(
+    TursoConnectionFactory connections,
+    TimeProvider timeProvider,
+    IOptions<PlaygroundEventOptions> options) : IPlaygroundEventStore
 {
-    private const string SessionColumns = "id, playground, attempt_id, scaffold_session_id, level_id, started_at, consent";
+    /// <summary>
+    /// The label given to sessions written before the column existed. Until this change only
+    /// TsiaCoach local development wrote to the shared tables, so it is a fixed value, not the configured source.
+    /// </summary>
+    public const string LegacySource = "tsiacoach-dev";
+
+    private const string SessionColumns = "id, playground, attempt_id, scaffold_session_id, level_id, started_at, consent, source";
     private const string EventColumns =
         "id, session_id, playground, seq, at, trace_id, type, outcome, reason, data, scene_summary, received_at";
     private const int EventsPerInsert = 100;
@@ -24,7 +37,8 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
               scaffold_session_id TEXT,
               level_id TEXT,
               started_at INTEGER NOT NULL,
-              consent TEXT
+              consent TEXT,
+              source TEXT
             )
             """),
         new("CREATE INDEX IF NOT EXISTS ix_playground_sessions_attempt ON playground_sessions (attempt_id, started_at)"),
@@ -49,6 +63,9 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
         new("CREATE INDEX IF NOT EXISTS ix_playground_events_order ON playground_events (session_id, seq, at, id)"),
     ];
 
+    private readonly string source = PlaygroundEventOptions.SourceProblem(options.Value.Source) is { } problem
+        ? throw new InvalidOperationException(problem)
+        : options.Value.Source!;
     private readonly SemaphoreSlim schemaLock = new(1, 1);
     private volatile bool schemaReady;
 
@@ -67,6 +84,7 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
         {
             if (schemaReady) return;
             await connection.BatchAsync(Schema, TursoBatchMode.Immediate, cancellationToken: cancellationToken);
+            await EnsureSourceColumnAsync(connection, cancellationToken);
             schemaReady = true;
         }
         finally
@@ -74,6 +92,38 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
             schemaLock.Release();
         }
     }
+
+    // CREATE TABLE IF NOT EXISTS never adds a column to a table that already exists, so a table
+    // created before "source" gets it here. Every step is safe to repeat and safe to race.
+    private static async Task EnsureSourceColumnAsync(TursoServerlessConnection connection, CancellationToken cancellationToken)
+    {
+        var column = await connection.ExecuteAsync(
+            "SELECT 1 FROM pragma_table_info('playground_sessions') WHERE name = 'source'", [], cancellationToken: cancellationToken);
+        if (column.Rows.Count == 0)
+        {
+            try
+            {
+                await connection.ExecuteAsync(
+                    "ALTER TABLE playground_sessions ADD COLUMN source TEXT", [], cancellationToken: cancellationToken);
+            }
+            catch (TursoServerlessException error) when (IsDuplicateColumn(error))
+            {
+                // Another instance added the column between the check and the ALTER.
+            }
+        }
+
+        // The index names the column, so it can only be created once the column exists.
+        await connection.ExecuteAsync(
+            "CREATE INDEX IF NOT EXISTS ix_playground_sessions_source ON playground_sessions (source, started_at, id)",
+            [], cancellationToken: cancellationToken);
+        // TsiaCoach only: an app that shares these tables must not claim unlabelled rows.
+        await connection.ExecuteAsync(
+            "UPDATE playground_sessions SET source = ? WHERE source IS NULL", [LegacySource], cancellationToken: cancellationToken);
+    }
+
+    /// <summary>True only for SQLite's "duplicate column name" failure of ALTER TABLE ADD COLUMN.</summary>
+    internal static bool IsDuplicateColumn(TursoServerlessException error) =>
+        error.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase);
 
     public async Task<PlaygroundSession> StartAsync(StartPlaygroundSession request, CancellationToken cancellationToken = default)
     {
@@ -84,18 +134,19 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
             request.ScaffoldSessionId,
             request.LevelId,
             FromMillis(ToMillis(timeProvider.GetUtcNow())),
-            request.Consent);
+            request.Consent,
+            source);
         await ExecuteAsync(
-            $"INSERT INTO playground_sessions ({SessionColumns}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            $"INSERT INTO playground_sessions ({SessionColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [session.Id, session.Playground, session.AttemptId, session.ScaffoldSessionId, session.LevelId,
-             ToMillis(session.StartedAt), session.Consent], cancellationToken);
+             ToMillis(session.StartedAt), session.Consent, session.Source], cancellationToken);
         return session;
     }
 
     public async Task<PlaygroundSession?> FindSessionAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         var result = await ExecuteAsync(
-            $"SELECT {SessionColumns} FROM playground_sessions WHERE id = ?", [sessionId], cancellationToken);
+            $"SELECT {SessionColumns} FROM playground_sessions WHERE id = ? AND source = ?", [sessionId, source], cancellationToken);
         return result.Rows.Select(ToSession).FirstOrDefault();
     }
 
@@ -110,8 +161,8 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
         await using var transaction = await connection.BeginTransactionAsync(TursoBatchMode.Immediate, cancellationToken);
         var state = await transaction.ExecuteAsync("""
             SELECT (SELECT COUNT(*) FROM playground_events WHERE session_id = ?)
-            FROM playground_sessions WHERE id = ?
-            """, [sessionId, sessionId], cancellationToken);
+            FROM playground_sessions WHERE id = ? AND source = ?
+            """, [sessionId, sessionId, source], cancellationToken);
         if (state.Rows.Count == 0)
         {
             return new(AppendPlaygroundEventsResultKind.UnknownSession);
@@ -163,8 +214,8 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
     public async Task<IReadOnlyList<PlaygroundSession>> FindByAttemptAsync(string attemptId, CancellationToken cancellationToken = default)
     {
         var result = await ExecuteAsync(
-            $"SELECT {SessionColumns} FROM playground_sessions WHERE attempt_id = ? ORDER BY started_at DESC, id LIMIT ?",
-            [attemptId, PlaygroundEventLimits.MaxSessionsPerAttempt], cancellationToken);
+            $"SELECT {SessionColumns} FROM playground_sessions WHERE attempt_id = ? AND source = ? ORDER BY started_at DESC, id LIMIT ?",
+            [attemptId, source, PlaygroundEventLimits.MaxSessionsPerAttempt], cancellationToken);
         return result.Rows.Select(ToSession).ToArray();
     }
 
@@ -174,16 +225,19 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
     public Task<int> DeleteStartedBeforeAsync(DateTimeOffset cutoff, CancellationToken cancellationToken = default) =>
         DeleteSessionsAsync("started_at < ?", ToMillis(cutoff), cancellationToken);
 
+    // Always scoped to this store's source, so one app's delete or retention sweep cannot remove another app's sessions.
     private async Task<int> DeleteSessionsAsync(string predicate, object value, CancellationToken cancellationToken)
     {
+        predicate = $"{predicate} AND source = ?";
+        object?[] args = [value, source];
         await using var connection = connections.CreateConnection();
         await EnsureSchemaAsync(connection, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(TursoBatchMode.Immediate, cancellationToken);
         await transaction.ExecuteAsync(
             $"DELETE FROM playground_events WHERE session_id IN (SELECT id FROM playground_sessions WHERE {predicate})",
-            [value], cancellationToken);
+            args, cancellationToken);
         var deleted = await transaction.ExecuteAsync(
-            $"DELETE FROM playground_sessions WHERE {predicate}", [value], cancellationToken);
+            $"DELETE FROM playground_sessions WHERE {predicate}", args, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return checked((int)deleted.RowsAffected);
     }
@@ -201,8 +255,8 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
         {
             // Keyset paging on (started_at, id) so concurrent inserts never shift a page.
             var result = await ExecuteAsync(
-                $"SELECT {SessionColumns} FROM playground_sessions WHERE (started_at > ? OR (started_at = ? AND id > ?)) AND started_at < ? ORDER BY started_at, id LIMIT ?",
-                [after, after, afterId, before, page], cancellationToken);
+                $"SELECT {SessionColumns} FROM playground_sessions WHERE (started_at > ? OR (started_at = ? AND id > ?)) AND started_at < ? AND source = ? ORDER BY started_at, id LIMIT ?",
+                [after, after, afterId, before, source, page], cancellationToken);
             foreach (var row in result.Rows)
             {
                 PlaygroundSession session = ToSession(row);
@@ -226,7 +280,8 @@ public sealed class TursoPlaygroundEventStore(TursoConnectionFactory connections
         (string?)row[3],
         (string?)row[4],
         FromMillis((long)row[5]!),
-        (string?)row[6]);
+        (string?)row[6],
+        (string?)row[7]);
 
     private static PlaygroundEventRecord ToEvent(IReadOnlyList<object?> row)
     {

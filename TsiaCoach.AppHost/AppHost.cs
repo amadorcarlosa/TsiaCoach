@@ -29,6 +29,11 @@ OptionalSetting("foundry-endpoint", "endpoint", "Azure OpenAI endpoint for Found
 OptionalSetting("foundry-resource", "foundryResource", "Foundry resource name for Anthropic models in Foundry mode.");
 OptionalSetting("azure-tenant-id", "tenantId", "Optional Azure tenant for Azure CLI sign-in in Foundry mode.");
 
+// The action log's Turso database is shared with MathTabla. Each app labels its sessions with
+// PlaygroundEvents:Source and reads, appends to and deletes only its own. A local run that sets
+// Parameters:turso-url writes "tsiacoach-dev" rows beside any production rows in that database.
+api.WithEnvironment("PlaygroundEvents__Source", builder.ExecutionContext.IsPublishMode ? "tsiacoach-prod" : "tsiacoach-dev");
+
 if (builder.ExecutionContext.IsPublishMode || !string.IsNullOrWhiteSpace(builder.Configuration["Parameters:turso-url"]))
 {
     var tursoUrl = builder.AddParameter("turso-url")
